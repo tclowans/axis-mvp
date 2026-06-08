@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: axis-mvp
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn api.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: AXIS_DB_URL
+        sync: false
+      - key: ACLED_EMAIL
+        sync: false
+      - key: ACLED_KEY
+        sync: false
+
+  - type: cron
+    name: axis-ingestion
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    schedule: "0 6 * * *"
+    startCommand: python run_ingestion.py
+    envVars:
+      - key: AXIS_DB_URL
+        sync: false
+      - key: ACLED_EMAIL
+        sync: false
+      - key: ACLED_KEY
+        sync: false

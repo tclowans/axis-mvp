@@ -1,0 +1,19 @@
+indicators:
+  ipc_phase:
+    weight: 0.25
+    direction: higher_is_worse
+  pctfc:
+    weight: 0.20
+    direction: higher_is_worse
+  acled_events:
+    weight: 0.20
+    direction: higher_is_worse
+  acled_fatalities:
+    weight: 0.10
+    direction: higher_is_worse
+  hazard_alerts:
+    weight: 0.15
+    direction: higher_is_worse
+  idp_population:
+    weight: 0.10
+    direction: higher_is_worse

@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>AXIS — Haiti Common Operating Picture</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { display: flex; height: 100vh; font-family: sans-serif; font-size: 13px; }
+    #sidebar {
+      width: 280px; min-width: 280px; background: #1a1a2e; color: #eee;
+      padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
+    }
+    #sidebar h1 { font-size: 16px; color: #e94560; letter-spacing: 1px; }
+    #sidebar h2 { font-size: 12px; text-transform: uppercase; color: #aaa; margin-bottom: 4px; }
+    .card { background: #16213e; border-radius: 4px; padding: 8px; }
+    .commune-row { padding: 4px 0; border-bottom: 1px solid #0f3460; }
+    .score-badge {
+      display: inline-block; padding: 2px 6px; border-radius: 3px;
+      font-weight: bold; float: right;
+    }
+    .toggle-row { display: flex; gap: 6px; flex-wrap: wrap; }
+    .toggle-btn {
+      padding: 4px 10px; border: none; border-radius: 3px; cursor: pointer;
+      background: #0f3460; color: #eee; font-size: 12px;
+    }
+    .toggle-btn.active { background: #e94560; }
+    .facility-toggle-row { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+    .facility-btn {
+      padding: 3px 8px; border: 1px solid #0f3460; border-radius: 3px; cursor: pointer;
+      background: transparent; color: #aaa; font-size: 11px;
+    }
+    .facility-btn.active { background: #0f3460; color: #eee; border-color: #7ec8e3; }
+    .legend { display: flex; gap: 8px; flex-wrap: wrap; font-size: 11px; }
+    .legend-item { display: flex; align-items: center; gap: 4px; }
+    .legend-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+    #map { flex: 1; }
+    .facility-popup b { font-size: 13px; }
+    .status-open { color: #27ae60; font-weight: bold; }
+    .status-closed { color: #e94560; font-weight: bold; }
+    .status-unknown { color: #aaa; }
+  </style>
+</head>
+<body>
+
+<div id="sidebar">
+  <h1>AXIS</h1>
+  <div>Haiti Common Operating Picture</div>
+
+  <div>
+    <h2>Map Layer</h2>
+    <div class="toggle-row">
+      <button class="toggle-btn active" onclick="setLayer('risk', this)">Risk</button>
+      <button class="toggle-btn" onclick="setLayer('food', this)">Food</button>
+      <button class="toggle-btn" onclick="setLayer('security', this)">Security</button>
+      <button class="toggle-btn" onclick="setLayer('health', this)">Health</button>
+    </div>
+  </div>
+
+  <div>
+    <h2>Facilities</h2>
+    <div class="facility-toggle-row">
+      <button class="facility-btn" id="btn-hospital" onclick="toggleFacility('hospital', this)">🏥 Hospitals</button>
+      <button class="facility-btn" id="btn-clinic" onclick="toggleFacility('clinic', this)">🏨 Clinics</button>
+      <button class="facility-btn" id="btn-ngo" onclick="toggleFacility('ngo', this)">🤝 NGOs</button>
+      <button class="facility-btn" id="btn-pharmacy" onclick="toggleFacility('pharmacy', this)">💊 Pharmacy</button>
+    </div>
+    <div class="legend" style="margin-top:6px">
+      <div class="legend-item"><span class="legend-dot" style="background:#27ae60"></span>Open</div>
+      <div class="legend-item"><span class="legend-dot" style="background:#e94560"></span>Closed</div>
+      <div class="legend-item"><span class="legend-dot" style="background:#aaa"></span>Unknown</div>
+    </div>
+    <div id="facility-count" style="margin-top:4px;color:#aaa;font-size:11px"></div>
+  </div>
+
+  <div class="card">
+    <h2>Top 5 Highest Risk</h2>
+    <div id="top5">Loading…</div>
+  </div>
+
+  <div class="card">
+    <h2>Active Alerts</h2>
+    <div id="alerts">Loading…</div>
+  </div>
+
+  <div class="card">
+    <h2>Latest Intel</h2>
+    <div id="intel">Loading…</div>
+  </div>
+</div>
+
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  const API_BASE = (window.AXIS_CONFIG && window.AXIS_CONFIG.apiBase) || "";
+
+  const map = L.map("map").setView([18.9, -72.7], 8);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    attribution: "© OpenStreetMap contributors"
+  }).addTo(map);
+
+  let currentLayer = "risk";
+  let geojsonLayer = null;
+
+  // Facility layers: one LayerGroup per type
+  const facilityLayers = {};
+  const facilityVisible = {};
+
+  function scoreColor(score) {
+    if (score == null) return "#aaa";
+    if (score >= 75) return "#c0392b";
+    if (score >= 50) return "#e67e22";
+    if (score >= 25) return "#f1c40f";
+    return "#27ae60";
+  }
+
+  function statusColor(status) {
+    if (status === "open")   return "#27ae60";
+    if (status === "closed") return "#e94560";
+    return "#888";
+  }
+
+  function facilityIcon(type, status) {
+    const color = statusColor(status);
+    const symbols = { hospital: "✚", clinic: "✚", ngo: "●", pharmacy: "Rx", doctors: "✚" };
+    const sym = symbols[type] || "●";
+    return L.divIcon({
+      className: "",
+      html: `<div style="background:${color};color:#fff;border-radius:50%;width:14px;height:14px;
+                         display:flex;align-items:center;justify-content:center;
+                         font-size:8px;font-weight:bold;border:1.5px solid rgba(0,0,0,0.3);
+                         box-shadow:0 1px 3px rgba(0,0,0,0.4)">${sym}</div>`,
+      iconSize: [14, 14],
+      iconAnchor: [7, 7],
+    });
+  }
+
+  function setLayer(name, btn) {
+    currentLayer = name;
+    document.querySelectorAll(".toggle-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    loadRisk();
+  }
+
+  function toggleFacility(type, btn) {
+    if (facilityVisible[type]) {
+      if (facilityLayers[type]) map.removeLayer(facilityLayers[type]);
+      facilityVisible[type] = false;
+      btn.classList.remove("active");
+      updateFacilityCount();
+    } else {
+      facilityVisible[type] = true;
+      btn.classList.add("active");
+      if (facilityLayers[type]) {
+        facilityLayers[type].addTo(map);
+        updateFacilityCount();
+      } else {
+        loadFacilityType(type);
+      }
+    }
+  }
+
+  function updateFacilityCount() {
+    let total = 0;
+    for (const [type, vis] of Object.entries(facilityVisible)) {
+      if (vis && facilityLayers[type]) total += facilityLayers[type].getLayers().length;
+    }
+    document.getElementById("facility-count").textContent = total ? `${total} facilities shown` : "";
+  }
+
+  function loadFacilityType(type) {
+    fetch(`${API_BASE}/api/facilities?type=${type}`)
+      .then(r => r.json())
+      .then(geojson => {
+        const features = geojson.features || [];
+        const group = L.layerGroup();
+        features.forEach(f => {
+          const p = f.properties;
+          const coords = f.geometry && f.geometry.coordinates;
+          if (!coords) return;
+          const [lon, lat] = coords;
+          const marker = L.marker([lat, lon], { icon: facilityIcon(type, p.status) });
+          const statusClass = `status-${p.status || "unknown"}`;
+          marker.bindPopup(`
+            <div class="facility-popup">
+              <b>${p.name || "(unnamed)"}</b><br>
+              Type: ${p.facility_type || type}<br>
+              Status: <span class="${statusClass}">${(p.status || "unknown").toUpperCase()}</span><br>
+              ${p.operator ? "Operator: " + p.operator + "<br>" : ""}
+              ${p.operator_type && p.operator_type !== "unknown" ? "Org type: " + p.operator_type + "<br>" : ""}
+              ${p.opening_hours ? "Hours: " + p.opening_hours : ""}
+            </div>
+          `);
+          group.addLayer(marker);
+        });
+        facilityLayers[type] = group;
+        if (facilityVisible[type]) group.addTo(map);
+        updateFacilityCount();
+      })
+      .catch(e => console.warn("facilities fetch error:", e));
+  }
+
+  function loadRisk() {
+    fetch(`${API_BASE}/api/risk`)
+      .then(r => r.json())
+      .then(geojson => {
+        if (geojsonLayer) map.removeLayer(geojsonLayer);
+        geojsonLayer = L.geoJSON(geojson, {
+          style: feature => ({
+            fillColor: scoreColor(feature.properties.risk_score),
+            weight: 1, color: "#fff", fillOpacity: 0.7
+          }),
+          onEachFeature: (feature, layer) => {
+            const p = feature.properties;
+            layer.bindPopup(`
+              <b>${p.admin2_name || p.admin2_pcode}</b><br>
+              Risk Score: <b>${p.risk_score ?? "N/A"}</b><br>
+              IPC Phase: ${p.ipc_phase ?? "—"}<br>
+              Food Insecurity: ${p.pctfc != null ? (p.pctfc * 100).toFixed(1) + "%" : "—"}<br>
+              ACLED Events (30d): ${p.acled_events ?? "—"}<br>
+              Fatalities (30d): ${p.acled_fatalities ?? "—"}<br>
+              IDPs: ${p.idp_population ?? "—"}
+            `);
+          }
+        }).addTo(map);
+
+        const features = geojson.features || [];
+        const sorted = features.slice().sort((a, b) =>
+          (b.properties.risk_score || 0) - (a.properties.risk_score || 0)
+        );
+        const top5El = document.getElementById("top5");
+        top5El.innerHTML = sorted.slice(0, 5).map(f => {
+          const p = f.properties;
+          const color = scoreColor(p.risk_score);
+          return `<div class="commune-row">
+            ${p.admin2_name || p.admin2_pcode}
+            <span class="score-badge" style="background:${color}">${p.risk_score ?? "?"}</span>
+          </div>`;
+        }).join("");
+      })
+      .catch(() => { document.getElementById("top5").textContent = "API unavailable"; });
+  }
+
+  function loadAlerts() {
+    fetch(`${API_BASE}/api/alerts`)
+      .then(r => r.json())
+      .then(data => {
+        const el = document.getElementById("alerts");
+        const features = (data.features || []);
+        if (!features.length) { el.textContent = "No active alerts"; return; }
+        el.innerHTML = features.slice(0, 5).map(f => {
+          const p = f.properties;
+          const date = p.alert_time ? p.alert_time.slice(0, 10) : "";
+          return `<div class="commune-row">${p.event_type} — ${p.severity || ""} ${p.description ? "· " + p.description : ""} (${date})</div>`;
+        }).join("");
+      })
+      .catch(() => { document.getElementById("alerts").textContent = "API unavailable"; });
+  }
+
+  function loadIntel() {
+    fetch(`${API_BASE}/api/intel`)
+      .then(r => r.json())
+      .then(items => {
+        const el = document.getElementById("intel");
+        if (!items.length) { el.textContent = "No reports"; return; }
+        el.innerHTML = items.slice(0, 5).map(r =>
+          `<div class="commune-row"><a href="${r.url}" target="_blank" style="color:#7ec8e3">${r.title}</a></div>`
+        ).join("");
+      })
+      .catch(() => { document.getElementById("intel").textContent = "API unavailable"; });
+  }
+
+  loadRisk();
+  loadAlerts();
+  loadIntel();
+</script>
+</body>
+</html>
